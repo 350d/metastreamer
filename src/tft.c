@@ -12,6 +12,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
 #include <linux/gpio.h>
 #include <linux/spi/spidev.h>
 #include <linux/videodev2.h>
@@ -134,6 +136,7 @@ static const uint32_t *scr; static int scr_w, scr_h; static unsigned scr_gen;
 /* animations on the status picture (the loader, the Wi-Fi bars): frames of w x h XRGB, x < 0 = none */
 #define NANIM 4
 static struct { const uint32_t *f; int n, w, h, x, y, ms; double next; } an[NANIM];
+static double copy_s; static unsigned long copies;   /* CPU time of the copies from the ISP (under m) */
 
 static uint16_t rgb565be(unsigned r, unsigned g, unsigned b) {
     uint16_t v = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
@@ -218,7 +221,11 @@ static void *sender(void *arg) {
         if (!lit) { pin(L_BL, 1); lit = 1; }
         double t = now_s();
         if (frames && t - sent_t > 10) {
-            printf("[tft] %.1f fps, %.1f ms per picture on the bus\n", frames / (t - sent_t), busy * 1000 / frames);
+            pthread_mutex_lock(&m);
+            double cp = copies ? copy_s * 1000 / copies : 0;
+            copy_s = 0; copies = 0;
+            pthread_mutex_unlock(&m);
+            printf("[tft] %.1f fps, %.1f ms per picture on the bus, %.2f ms to copy one\n", frames / (t - sent_t), busy * 1000 / frames, cp);
             frames = 0; sent_t = t; busy = 0;
         }
     }
@@ -247,12 +254,15 @@ void tft_show_screen(const uint32_t *px, int w, int h) {
 /* ---------------- ISP: the decoder's frame -> W x H RGB565 ---------------- */
 static int ifd = -1, isp_failed, isp_in, isp_out;   /* isp_in: it holds the input; isp_out: a result is due */
 static uint32_t cfg[5];
-static void *cmap; static uint32_t clen, cbpl, cw, ch;
+/* the ISP's result: in a buffer from the CMA heap if there is one (cached for the CPU, so the copy below is fast),
+ * else one of its own (not cached: about 4 ms more per frame on a Pi Zero) */
+static void *cmap; static uint32_t clen, cbpl, cw, ch; static int cfd = -1, cmem = V4L2_MEMORY_MMAP;
 
 static void isp_close(void) {
     if (ifd >= 0) close(ifd);   /* returns the dmabuf it held */
     if (cmap) munmap(cmap, clen);
-    ifd = -1; cmap = NULL; isp_in = isp_out = 0; memset(cfg, 0, sizeof(cfg));
+    if (cfd >= 0) close(cfd);
+    ifd = cfd = -1; cmap = NULL; isp_in = isp_out = 0; memset(cfg, 0, sizeof(cfg));
 }
 
 static int isp_open(void) {
@@ -295,29 +305,48 @@ static int isp_setup(uint32_t bw, uint32_t bh, uint32_t bpl, uint32_t vw, uint32
                                  .r = {.left = 0, .top = 0, .width = vw, .height = vh}};
     xioctl(ifd, VIDIOC_S_SELECTION, &sel);
     struct v4l2_requestbuffers ro = {.count = 1, .type = T_OUT, .memory = V4L2_MEMORY_DMABUF};
-    struct v4l2_requestbuffers rc = {.count = 1, .type = T_CAP, .memory = V4L2_MEMORY_MMAP};
-    if (xioctl(ifd, VIDIOC_REQBUFS, &ro) < 0 || xioctl(ifd, VIDIOC_REQBUFS, &rc) < 0 || !rc.count) {
-        perror("[tft] isp reqbufs"); return -1;
+    if (xioctl(ifd, VIDIOC_REQBUFS, &ro) < 0) { perror("[tft] isp reqbufs"); return -1; }
+    cmem = V4L2_MEMORY_MMAP;
+    int hfd = open("/dev/dma_heap/linux,cma", O_RDWR | O_CLOEXEC);
+    if (hfd >= 0) {
+        struct dma_heap_allocation_data a = {.len = (fc.fmt.pix_mp.plane_fmt[0].sizeimage + 4095) & ~4095u,
+                                             .fd_flags = O_RDWR | O_CLOEXEC};
+        struct v4l2_requestbuffers rc = {.count = 1, .type = T_CAP, .memory = V4L2_MEMORY_DMABUF};
+        if (xioctl(hfd, DMA_HEAP_IOCTL_ALLOC, &a) == 0) {
+            cfd = (int)a.fd; clen = (uint32_t)a.len;
+            cmap = mmap(NULL, clen, PROT_READ, MAP_SHARED, cfd, 0);
+            if (cmap == MAP_FAILED || xioctl(ifd, VIDIOC_REQBUFS, &rc) < 0 || !rc.count) {
+                if (cmap != MAP_FAILED) munmap(cmap, clen);
+                cmap = NULL; close(cfd); cfd = -1;
+            } else cmem = V4L2_MEMORY_DMABUF;
+        }
+        close(hfd);
     }
-    struct v4l2_plane pl[1] = {{0}};
-    struct v4l2_buffer b = {.type = T_CAP, .memory = V4L2_MEMORY_MMAP, .index = 0, .m.planes = pl, .length = 1};
-    if (xioctl(ifd, VIDIOC_QUERYBUF, &b) < 0) { perror("[tft] isp querybuf"); return -1; }
-    cmap = mmap(NULL, pl[0].length, PROT_READ, MAP_SHARED, ifd, pl[0].m.mem_offset);
-    if (cmap == MAP_FAILED) { cmap = NULL; perror("[tft] isp mmap"); return -1; }
-    clen = pl[0].length;
+    if (cmem == V4L2_MEMORY_MMAP) {
+        struct v4l2_requestbuffers rc = {.count = 1, .type = T_CAP, .memory = V4L2_MEMORY_MMAP};
+        if (xioctl(ifd, VIDIOC_REQBUFS, &rc) < 0 || !rc.count) { perror("[tft] isp reqbufs"); return -1; }
+        struct v4l2_plane pl[1] = {{0}};
+        struct v4l2_buffer b = {.type = T_CAP, .memory = V4L2_MEMORY_MMAP, .index = 0, .m.planes = pl, .length = 1};
+        if (xioctl(ifd, VIDIOC_QUERYBUF, &b) < 0) { perror("[tft] isp querybuf"); return -1; }
+        cmap = mmap(NULL, pl[0].length, PROT_READ, MAP_SHARED, ifd, pl[0].m.mem_offset);
+        if (cmap == MAP_FAILED) { cmap = NULL; perror("[tft] isp mmap"); return -1; }
+        clen = pl[0].length;
+    }
     int t = T_OUT, tc = T_CAP;
     if (xioctl(ifd, VIDIOC_STREAMON, &t) < 0 || xioctl(ifd, VIDIOC_STREAMON, &tc) < 0) { perror("[tft] isp streamon"); return -1; }
     memcpy(cfg, want, sizeof(cfg));
-    printf("[tft] ISP: %ux%u -> %ux%u RGB565, the middle %dx%d shown\n", vw, vh, cw, ch, W, H);
+    printf("[tft] ISP: %ux%u -> %ux%u RGB565 (%s), the middle %dx%d shown\n", vw, vh, cw, ch,
+           cmem == V4L2_MEMORY_DMABUF ? "CMA heap" : "its own buffer", W, H);
     return 0;
 }
 
+/* At most 30 frames a second (every other one of a 60 fps stream): each costs the Pi Zero about 1% of its CPU,
+ * and at 60 the decoder falls behind (the video gets late, on HDMI too). A frame not sent yet is replaced by a
+ * newer one. */
+#define MIN_GAP 0.022   /* between 1 and 2 frames of 60 fps, so the jitter of 30 fps passes */
+static double last_sub;
 int tft_want_frame(void) {
-    if (!started || isp_failed || isp_in || isp_out) return 0;
-    pthread_mutex_lock(&m);
-    int busy = vid_new;
-    pthread_mutex_unlock(&m);
-    return !busy;
+    return started && !isp_failed && !isp_in && !isp_out && now_s() - last_sub >= MIN_GAP;
 }
 
 int tft_submit(int dmabuf, uint32_t size, uint32_t bw, uint32_t bh, uint32_t bpl, uint32_t vw, uint32_t vh) {
@@ -327,7 +356,8 @@ int tft_submit(int dmabuf, uint32_t size, uint32_t bw, uint32_t bh, uint32_t bpl
         return -1;
     }
     struct v4l2_plane cp[1] = {{0}};
-    struct v4l2_buffer cb = {.type = T_CAP, .memory = V4L2_MEMORY_MMAP, .index = 0, .m.planes = cp, .length = 1};
+    if (cmem == V4L2_MEMORY_DMABUF) { cp[0].m.fd = cfd; cp[0].length = clen; }
+    struct v4l2_buffer cb = {.type = T_CAP, .memory = cmem, .index = 0, .m.planes = cp, .length = 1};
     if (xioctl(ifd, VIDIOC_QBUF, &cb) < 0) { perror("[tft] isp qbuf cap"); return -1; }
     struct v4l2_plane pl[1] = {{0}};
     pl[0].m.fd = dmabuf; pl[0].length = size; pl[0].bytesused = bpl * bh * 3 / 2;
@@ -338,6 +368,7 @@ int tft_submit(int dmabuf, uint32_t size, uint32_t bw, uint32_t bh, uint32_t bpl
         return -1;
     }
     isp_in = isp_out = 1;
+    last_sub = now_s();
     return 0;
 }
 
@@ -346,21 +377,28 @@ int tft_isp_fd(void) { return isp_in || isp_out ? ifd : -1; }
 int tft_isp_done(void) {
     if (isp_out) {
         struct v4l2_plane pl[1] = {{0}};
-        struct v4l2_buffer b = {.type = T_CAP, .memory = V4L2_MEMORY_MMAP, .m.planes = pl, .length = 1};
+        struct v4l2_buffer b = {.type = T_CAP, .memory = cmem, .m.planes = pl, .length = 1};
         if (xioctl(ifd, VIDIOC_DQBUF, &b) == 0) {
             isp_out = 0;
+            struct dma_buf_sync sy = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+            if (cfd >= 0) xioctl(cfd, DMA_BUF_IOCTL_SYNC, &sy);
             if (pl[0].bytesused && !(b.flags & V4L2_BUF_FLAG_ERROR)) {
                 const uint8_t *src = (const uint8_t *)cmap + (size_t)(ch - (uint32_t)H) / 2 * cbpl + (size_t)(cw - (uint32_t)W) / 2 * 2;
+                struct timespec c0, c1; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c0);
                 pthread_mutex_lock(&m);
+                /* each row in one block, then the bytes of two pixels swapped at a time */
                 for (int y = 0; y < H; y++) {
-                    const uint16_t *s = (const uint16_t *)(src + (size_t)y * cbpl);
-                    uint16_t *d = vid + (size_t)y * W;
-                    for (int x = 0; x < W; x++) d[x] = (uint16_t)(s[x] >> 8 | s[x] << 8);
+                    uint32_t *d = (uint32_t *)(vid + (size_t)y * W);
+                    memcpy(d, src + (size_t)y * cbpl, (size_t)W * 2);
+                    for (int x = 0; x < W / 2; x++) d[x] = (d[x] & 0x00FF00FF) << 8 | (d[x] >> 8 & 0x00FF00FF);
                 }
-                vid_new = 1; vid_t = now_s();
+                vid_new = 1; vid_t = now_s(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+                copy_s += (c1.tv_sec - c0.tv_sec) + (c1.tv_nsec - c0.tv_nsec) / 1e9; copies++;
                 pthread_cond_signal(&cv);
                 pthread_mutex_unlock(&m);
             }
+            sy.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+            if (cfd >= 0) xioctl(cfd, DMA_BUF_IOCTL_SYNC, &sy);
         }
     }
     if (isp_in) {
