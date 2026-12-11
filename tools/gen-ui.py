@@ -204,6 +204,38 @@ out.append("#define UI_WIFI_SEARCH_FRAMES %d" % len(search))
 out.append("static const UiIcon *const UI_WIFI_SEARCH[%d] = {%s};"
            % (len(search), ", ".join("&UI_ICON_WIFI_SEARCH%d" % i for i in range(len(search)))))
 
+# the SPI display (screen.c draw_small): the step and Wi-Fi icons as large as the loader's ring
+RING = 2 * radius + width   # its outer diameter
+
+
+def disc(img):
+    """width of the opaque part"""
+    bb = img.getchannel("A").point(lambda v: 255 if v > 64 else 0).getbbox()
+    return bb[2] - bb[0]
+
+
+def small(name, like=None):
+    """name scaled so that `like` (default: itself) would be RING wide"""
+    img = load(name)
+    s = RING / disc(load(like or name))
+    return img.resize((round(img.width * s), round(img.height * s)), Image.LANCZOS)
+
+
+out.append("#define UI_RING %d" % round(RING))
+icon("step_done_s", small("ok_solid"))
+icon("step_failed_s", small("warning_red"))
+icon("warning_orange_s", small("warning_orange"))
+icon("warning_red_s", small("warning_red"))
+for n in range(4):
+    icon("wifi%d_s" % n, small("wifi%d" % n))
+icon("wifi_error_s", to_red(small("wifi0")))
+off_s = small("wifi0")
+icon("wifi_off_s", Image.merge("RGBA", (*[off_s.convert("L").point(lambda v: v * 0.45)] * 3, off_s.getchannel("A"))))
+for i in range(len(search)):
+    icon("wifi_search%d_s" % i, small("wifi_%d" % i, "wifi0"))
+out.append("static const UiIcon *const UI_WIFI_SEARCH_S[%d] = {%s};"
+           % (len(search), ", ".join("&UI_ICON_WIFI_SEARCH%d_S" % i for i in range(len(search)))))
+
 with open(OUT, "w") as f:
     f.write("\n".join(out) + "\n")
 print(OUT, total, "bytes of data")

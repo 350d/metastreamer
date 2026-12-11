@@ -30,6 +30,10 @@ CONFIG_BCM2835_VCHIQ=y
 CONFIG_BCM2835_VCHIQ_MMAL=y
 CONFIG_BCM_VC_SM_CMA=y
 CONFIG_VIDEO_CODEC_BCM2835=y
+# SPI display (src/tft.c): spidev on SPI0, DMA transfers of a whole picture (spidev.bufsiz in cmdline.txt)
+CONFIG_SPI=y
+CONFIG_SPI_BCM2835=y
+CONFIG_SPI_SPIDEV=y
 # watchdog
 CONFIG_WATCHDOG=y
 CONFIG_BCM2835_WDT=y

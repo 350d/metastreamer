@@ -42,6 +42,7 @@ metastreamer --wifi-conf metastreamer.txt wpa_supplicant.conf
 | `src/usb.c` | the USB gadget: configfs, FunctionFS, endpoint threads, session restart |
 | `src/hls.c` | H.264 → fMP4 (per-frame stream and HLS), HTTP server, pages, API |
 | `src/hdmi.c` | V4L2 hardware decoder, KMS output, JPEG snapshots |
+| `src/tft.c` | the SPI display (ST7789): the video scaled by the ISP straight from the decoder's buffer, or the status screen |
 | `src/screen.c` | the status screen (HDMI under the video, `/snapshot` without video); `src/jpeg.c` encodes it |
 | `src/splash.c` | `metastreamer --splash`: the same screen as the boot screen on the console framebuffer, started by `rcS` |
 | `src/ui_assets.h` | its font, icons and animations, made from `assets/` by `tools/gen-ui.py` (any TTF/OTF; needs Pillow, fontTools, numpy; kept in git) |

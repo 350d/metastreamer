@@ -21,6 +21,12 @@ dns=""
 # here, on the card), when the goggles still cannot supply enough (the Pi crashes a few seconds after start).
 power="low"
 
+# A small SPI display (ST7789, such as the 1.9" 320x170): its size, "" = none. Optionally +X+Y, its position
+# in the controller (centered in 320x240 when not given). tft_flip="yes" turns the picture by 180 degrees.
+# Wiring: SCL GPIO 11, SDA GPIO 10, CS GPIO 8, DC GPIO 24, RES GPIO 25, BLK GPIO 18.
+tft=""
+tft_flip="no"
+
 # Wi-Fi networks, one per line: "name"="password". The first line has the highest priority;
 # an open network has an empty password (""). The Pi Zero W only sees 2.4 GHz networks.
 [wifi]

@@ -10,6 +10,8 @@ dtoverlay=vc4-kms-v3d,cma-128,noaudio
 dtoverlay=dwc2,dr_mode=peripheral
 # serial console on ttyAMA0
 dtoverlay=miniuart-bt
+# SPI0 with one chip select (CE0, GPIO 8) for a small display (tft= in metastreamer.txt)
+dtoverlay=spi0-1cs
 # fast boot
 boot_delay=0
 disable_splash=1

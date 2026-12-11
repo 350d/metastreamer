@@ -14,6 +14,7 @@
  * A display connected after the start is picked up within a few seconds.
  */
 #include "hdmi.h"
+#include "tft.h"
 
 #include <drm/drm.h>
 #include <drm/drm_fourcc.h>
@@ -320,6 +321,7 @@ static void *cap_map[NCAP]; static uint32_t cap_len[NCAP];
 static uint32_t vis_w = 1920, vis_h = 1080, buf_w, buf_h, buf_bpl;
 static int display;   /* 0 = no HDMI: decode only (for /snapshot) */
 static int cap_streaming, shown = -1;
+static int tft_hold = -1, tft_back;   /* the buffer the ISP reads for the SPI display; give it back when it is done */
 static unsigned long long n_in, n_dec, n_shown, n_drop;
 
 static int v4l2_open(void) {
@@ -347,9 +349,16 @@ static int qbuf(int type, int idx, uint32_t bytesused) {
     return xioctl(vfd, VIDIOC_QBUF, &b);
 }
 
+/* a capture buffer back to the decoder, unless the ISP still reads it */
+static void cap_back(int i) {
+    if (i == tft_hold) { tft_back = 1; return; }
+    qbuf(T_CAP, i, 0);
+}
+
 static void flips_settle(void);
 static void cap_release(void) {
     if (display) flips_settle();
+    if (tft_hold >= 0) { tft_isp_reset(); tft_hold = -1; tft_back = 0; }
     if (cap_streaming) { int t = T_CAP; xioctl(vfd, VIDIOC_STREAMOFF, &t); cap_streaming = 0; }
     for (int i = 0; i < ncap; i++) {
         if (cap_fb[i]) { xioctl(dfd, DRM_IOCTL_MODE_RMFB, &cap_fb[i]); cap_fb[i] = 0; }
@@ -456,7 +465,7 @@ static void show(int idx) {
     if (ok) n_shown++;
     int back = ok ? shown : idx;
     if (ok) shown = idx;
-    if (back >= 0) qbuf(T_CAP, back, 0);
+    if (back >= 0) cap_back(back);
 }
 
 /* atomic path: `shown` is on screen, `in_flight` waits for its vblank, `waiting` holds up to WAIT_MAX decoded
@@ -493,7 +502,7 @@ static void present(int idx) {
     if (!atomic_ok) { show(idx); return; }
     if (in_flight >= 0) {   /* a flip is pending: the frame waits its turn */
         if (nwait == WAIT_MAX) {
-            qbuf(T_CAP, waiting[0], 0); n_skip++;
+            cap_back(waiting[0]); n_skip++;
             memmove(waiting, waiting + 1, (WAIT_MAX - 1) * sizeof(int)); nwait--;
         }
         waiting[nwait++] = idx;
@@ -507,7 +516,7 @@ static void present(int idx) {
 
 static void flip_done(void) {
     if (in_flight < 0) return;
-    if (shown >= 0) qbuf(T_CAP, shown, 0);
+    if (shown >= 0) cap_back(shown);
     shown = in_flight; in_flight = -1; n_shown++;
     if (nwait) {
         int k = waiting[0];
@@ -543,7 +552,7 @@ static void overlay_off(void) {
     }
     overlay_on = 0;
     if (!ok) { perror("[hdmi] video plane off"); return; }
-    if (shown >= 0) { qbuf(T_CAP, shown, 0); shown = -1; }
+    if (shown >= 0) { cap_back(shown); shown = -1; }
     need_full = 1;
     printf("[hdmi] no video for 1 s: status screen\n");
 }
@@ -733,9 +742,16 @@ static void display_late(void) {
 static void *worker(void *arg) {
     (void)arg;
     for (;;) {
-        struct pollfd pp[2] = {{vfd, POLLIN | POLLOUT | POLLPRI, 0}, {dfd, POLLIN, 0}};
-        poll(pp, display && atomic_ok ? 2 : 1, 5);
-        if (display && atomic_ok && (pp[1].revents & POLLIN)) drm_events();
+        struct pollfd pp[3] = {{vfd, POLLIN | POLLOUT | POLLPRI, 0}};
+        int np = 1, di = -1, ti = -1, tfd = tft_isp_fd();
+        if (display && atomic_ok) { di = np; pp[np++] = (struct pollfd){dfd, POLLIN, 0}; }
+        if (tfd >= 0) { ti = np; pp[np++] = (struct pollfd){tfd, POLLIN | POLLOUT, 0}; }
+        poll(pp, np, 5);
+        if (di >= 0 && (pp[di].revents & POLLIN)) drm_events();
+        if (ti >= 0 && pp[ti].revents && tft_isp_done() && tft_hold >= 0) {
+            if (tft_back) qbuf(T_CAP, tft_hold, 0);
+            tft_hold = -1; tft_back = 0;
+        }
         if (display && overlay_on && now_s() - last_frame_t > 1.0) overlay_off();
         if (want_display && !display) display_late();
         struct pollfd p = pp[0];
@@ -751,7 +767,10 @@ static void *worker(void *arg) {
             if (pl[0].bytesused == 0 || (b.flags & V4L2_BUF_FLAG_ERROR)) { qbuf(T_CAP, b.index, 0); continue; }
             n_dec++;
             if (snap_req) do_snapshot(b.index);
-            if (display) present(b.index); else qbuf(T_CAP, b.index, 0);
+            if (tft_hold < 0 && cap_dmabuf[b.index] >= 0 && tft_want_frame() &&
+                tft_submit(cap_dmabuf[b.index], cap_len[b.index], buf_w, buf_h, buf_bpl, vis_w, vis_h) == 0)
+                tft_hold = b.index;
+            if (display) present(b.index); else cap_back(b.index);
         }
         for (;;) {
             struct v4l2_plane pl[1] = {{0}};

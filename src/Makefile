@@ -4,7 +4,7 @@ CC ?= cc
 CFLAGS ?= -O2
 CFLAGS += -Wall -Wextra -std=gnu11
 LDLIBS += -lpthread -lm
-OBJS = metastreamer.o hls.o hdmi.o telem.o wifi.o conf.o usb.o screen.o jpeg.o splash.o
+OBJS = metastreamer.o hls.o hdmi.o telem.o wifi.o conf.o usb.o screen.o jpeg.o splash.o tft.o
 
 all: metastreamer
 

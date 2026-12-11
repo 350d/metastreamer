@@ -34,6 +34,8 @@ typedef struct {
     int net_static;
     char addr[20], gw[16], dns[16];
     int power;   /* POWER_FULL, POWER_LOW, POWER_MIN */
+    char tft[32];   /* "" = none, else "WxH[+X+Y]" */
+    int tft_flip;
     int n;
     ConfNet nets[CONF_MAX_NET];
 } Conf;
@@ -100,6 +102,12 @@ const char *conf_check_net(const char *ssid, const char *psk) {
     return NULL;
 }
 
+static int valid_tft(const char *s) {
+    unsigned w, h, x = 0, y = 0; char end;
+    int n = sscanf(s, "%ux%u+%u+%u%c", &w, &h, &x, &y, &end);
+    return (n == 2 || n == 4) && w >= 16 && h >= 16 && x + w <= 320 && y + h <= 320 && strlen(s) < sizeof(cf.tft);
+}
+
 int conf_read(const char *path) {
     Conf c = {.tz_auto = 1, .power = POWER_LOW};
     FILE *f = fopen(path, "r");
@@ -150,6 +158,12 @@ int conf_read(const char *path) {
                 else if (*v) fprintf(stderr, "[conf] unknown time zone \"%s\", using UTC\n", v);
             }
             else if (!strcasecmp(k, "network")) c.net_static = !strcasecmp(v, "static");
+            else if (!strcasecmp(k, "tft")) {
+                if (!*v || !strcasecmp(v, "no") || !strcasecmp(v, "off")) c.tft[0] = 0;
+                else if (valid_tft(v)) snprintf(c.tft, sizeof(c.tft), "%s", v);
+                else fprintf(stderr, "[conf] %s:%d: tft must be WxH, such as 320x170 (or WxH+X+Y)\n", path, ln);
+            }
+            else if (!strcasecmp(k, "tft_flip")) c.tft_flip = !strcasecmp(v, "yes");
             else if (!strcasecmp(k, "power")) c.power = !strcasecmp(v, "min") ? POWER_MIN : !strcasecmp(v, "full") ? POWER_FULL : POWER_LOW;
             else if (!strcasecmp(k, "address") && valid_cidr(v)) snprintf(c.addr, sizeof(c.addr), strchr(v, '/') ? "%s" : "%s/24", v);
             else if (!strcasecmp(k, "gateway") && valid_ip(v)) snprintf(c.gw, sizeof(c.gw), "%s", v);
@@ -186,6 +200,8 @@ const char *conf_net_address(void) { return cf.addr; }
 const char *conf_net_gateway(void) { return cf.gw; }
 const char *conf_net_dns(void) { return cf.dns; }
 int conf_power(void) { return cf.power; }
+const char *conf_tft(void) { return cf.tft; }
+int conf_tft_flip(void) { return cf.tft_flip; }
 static const char *power_name(int p) { return p == POWER_MIN ? "min" : p == POWER_LOW ? "low" : "full"; }
 const char *conf_power_name(void) { return power_name(cf.power); }
 int conf_wifi_count(void) { return cf.n; }
@@ -210,11 +226,15 @@ static const char *save(const Conf *c) {
         "# \"full\" on a separate supply; \"min\": \"low\" with Wi-Fi off, HDMI only (no browser, no SSH: change it back\n"
         "# here, on the card), when the goggles still cannot supply enough (the Pi crashes a few seconds after start).\n"
         "power=\"%s\"\n\n"
+        "# A small SPI display (ST7789, such as the 1.9\" 320x170): its size, \"\" = none. Optionally +X+Y, its position\n"
+        "# in the controller (centered in 320x240 when not given). tft_flip=\"yes\" turns the picture by 180 degrees.\n"
+        "# Wiring: SCL GPIO 11, SDA GPIO 10, CS GPIO 8, DC GPIO 24, RES GPIO 25, BLK GPIO 18.\n"
+        "tft=\"%s\"\ntft_flip=\"%s\"\n\n"
         "# Wi-Fi networks, one per line: \"name\"=\"password\". The first line has the highest priority;\n"
         "# an open network has an empty password (\"\"). The Pi Zero W only sees 2.4 GHz networks.\n"
         "[wifi]\n",
         c->country, c->tz, c->tz_auto ? "yes" : "no",
-        c->net_static ? "static" : "dhcp", c->addr, c->gw, c->dns, power_name(c->power));
+        c->net_static ? "static" : "dhcp", c->addr, c->gw, c->dns, power_name(c->power), c->tft, c->tft_flip ? "yes" : "no");
     if (!c->n) OUT("# \"My home Wi-Fi\"=\"my password\"\n");
     for (int i = 0; i < c->n; i++) OUT("\"%s\"=\"%s\"\n", c->nets[i].ssid, c->nets[i].psk);
 #undef OUT

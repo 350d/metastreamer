@@ -36,6 +36,9 @@ const char *conf_net_dns(void);
 enum { POWER_FULL, POWER_LOW, POWER_MIN };
 int conf_power(void);
 const char *conf_power_name(void);
+/* the SPI display: "" = none, else "WxH[+X+Y]"; flip = turned by 180 degrees */
+const char *conf_tft(void);
+int conf_tft_flip(void);
 /* validate, save, apply (metastreamer-wifi net). NULL = ok, else the error */
 const char *conf_set_network(int is_static, const char *address, const char *gateway, const char *dns);
 

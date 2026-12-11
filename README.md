@@ -84,6 +84,19 @@ it fast. The binary is about 190 KB, and the whole system uses about 90 MB of th
 - **USB OTG adapter on the goggles' side** (USB-C plug to USB-A socket) and a USB-A to micro-USB cable
   into the Pi's **USB** port (not PWR). The goggles must be the USB host.
 - mini-HDMI cable to a display or a capture card (optional)
+- a small SPI display (optional): an ST7789 IPS such as the 1.9" 320x170, showing the video (cropped to fill
+  it) or the status screen. Set `tft="320x170"` in `metastreamer.txt`. Wiring (physical pins of the 40-pin header):
+
+  | Display | Pi | Pin |
+  |---|---|---|
+  | GND | GND | 6, 9, 14, 20, 25, ... |
+  | VCC | 3.3 V | 1 or 17 |
+  | SCL | GPIO 11 (SCLK) | 23 |
+  | SDA | GPIO 10 (MOSI) | 19 |
+  | RES | GPIO 25 | 22 |
+  | DC | GPIO 24 | 18 |
+  | CS | GPIO 8 (CE0) | 24 |
+  | BLK | GPIO 18 (lit once the first picture is on it) | 12 |
 - Power: the Pi's PWR port, or from the goggles over the same cable (keep the goggles battery charged:
   below ~25 % the Pi may brown out). Not every pair of goggles supplies enough: random kernel crashes a few
   seconds after start mean too little current. `power` in `metastreamer.txt`: `"low"` (the default) makes the Pi draw
@@ -133,7 +146,7 @@ The boot partition (FAT, `METASTREAM`) holds everything you may want to change; 
 
 | File | What it is |
 |---|---|
-| `metastreamer.txt` | All settings, `key="value"`: `country`, `timezone`, `timezone_auto`, `network` (`"dhcp"` or `"static"`), `address`, `gateway`, `dns`, `power` (`"low"`, the default, `"min"` or `"full"`); then the Wi-Fi networks under `[wifi]`, one `"name"="password"` per line, the first one preferred |
+| `metastreamer.txt` | All settings, `key="value"`: `country`, `timezone`, `timezone_auto`, `network` (`"dhcp"` or `"static"`), `address`, `gateway`, `dns`, `power` (`"low"`, the default, `"min"` or `"full"`), `tft` (the SPI display's size, `""` = none) and `tft_flip`; then the Wi-Fi networks under `[wifi]`, one `"name"="password"` per line, the first one preferred |
 | `authorized_keys` | Optional: SSH public keys for `root` (there is no password login) |
 | `ssh_host_ed25519_key`, `.pub` | Made on the first boot: the Pi's SSH identity, kept across reboots |
 | `wifi.log` | Written by the Pi: the address it got, or a report when Wi-Fi did not come up (no passwords in it) |

@@ -36,6 +36,7 @@
 #include "usb.h"
 #include "screen.h"
 #include "splash.h"
+#include "tft.h"
 
 #define APP 0x02
 #define FLAGS_REQUEST 0x40
@@ -477,24 +478,29 @@ int main(int argc, char **argv) {
     /* boot screen, started by rcS */
     if (argc == 2 && !strcmp(argv[1], "--splash")) { setvbuf(stdout, NULL, _IOLBF, 0); return splash_main(); }
     int http_port = 80, use_hdmi = 1, duml_console = 0;
+    const char *tft_spec = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-hdmi")) use_hdmi = 0;
         else if (!strcmp(argv[i], "--http") && i + 1 < argc) http_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--hdmi-mode") && i + 1 < argc && hdmi_set_mode(argv[i + 1]) == 0) i++;
         else if (!strcmp(argv[i], "--duml-probe") && i + 1 < argc && sscanf(argv[i + 1], "%x:%x", &probe_set, &probe_id) == 2) i++;
         else if (!strcmp(argv[i], "--duml-console")) duml_console = 1;
-        else { fprintf(stderr, "usage: %s [--http PORT] [--no-hdmi] [--hdmi-mode WxH[@HZ]|auto] [--duml-probe SET:ID] [--duml-console]\n"
+        else if (!strcmp(argv[i], "--tft") && i + 1 < argc) tft_spec = argv[++i];
+        else { fprintf(stderr, "usage: %s [--http PORT] [--no-hdmi] [--hdmi-mode WxH[@HZ]|auto] [--duml-probe SET:ID] [--duml-console] [--tft WxH[+X+Y]]\n"
                                "       %s --wifi-conf metastreamer.txt wpa_supplicant.conf\n"
                                "       %s --splash   (boot screen on /dev/fb0, until metastreamer starts)\n"
                                "  --no-hdmi: no display, decoding for /snapshot stays on\n"
                                "  --hdmi-mode: default 1920x1080 (60 Hz, else 50); auto = display's preferred mode\n"
                                "  --duml-probe: research, send request SET:ID (hex) to all known addresses, replies in /duml\n"
+                               "  --tft: the SPI display (instead of tft= in metastreamer.txt)\n"
                                "  --duml-console: research, enable /api/duml/send (any request to any device, no login: never on an open network)\n",
                                argv[0], argv[0], argv[0]); return 2; }
     }
     signal(SIGPIPE, SIG_IGN);
     conf_load();
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (!tft_spec) tft_spec = conf_tft();
+    if (*tft_spec && tft_start(tft_spec, conf_tft_flip()) < 0) fprintf(stderr, "[tft] not started\n");
 
     power_start();
     splash_stop();   /* the boot screen hands the display over */
